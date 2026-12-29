@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TinyVoice
+Comment=Local speech-to-text dictation
+Exec=tinyvoice
+Icon=${SNAP}/meta/gui/tinyvoice.png
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=true

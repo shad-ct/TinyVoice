@@ -1,0 +1,82 @@
+name: tinyvoice
+base: core26
+version: '0.1.6-beta.1'
+title: TinyVoice
+summary: Private, local speech-to-text dictation
+description: |
+  TinyVoice is a lightweight dictation app using TinyASR models.
+  Transcribe speech locally, download language models and dictate into
+  other applications. Model files and transcription remain on device.
+  On Wayland, configure a desktop shortcut for snap run tinyvoice
+  --toggle-dictation and approve desktop portal access for auto-paste.
+license: GPL-3.0-or-later
+website: https://github.com/shad-ct/TinyVoice
+source-code: https://github.com/shad-ct/TinyVoice
+issues: https://github.com/shad-ct/TinyVoice/issues
+grade: devel
+confinement: strict
+platforms:
+  amd64:
+    build-on: [amd64]
+    build-for: [amd64]
+apps:
+  tinyvoice:
+    command: bin/tinyvoice-launch
+    extensions: [gnome]
+    plugs: [audio-record, audio-playback, network, home]
+parts:
+  tinyvoice:
+    plugin: nil
+    source: https://github.com/shad-ct/TinyVoice.git
+    source-type: git
+    source-commit: 9059147e72a66a1716c9b60c0b07e6cd677d4bae
+    build-packages:
+      - build-essential
+      - pkg-config
+      - rustc
+      - cargo
+      - nodejs
+      - npm
+      - python3
+      - libasound2-dev
+      - libwebkit2gtk-4.1-dev
+      - libgtk-3-dev
+      - libayatana-appindicator3-dev
+      - librsvg2-dev
+      - libssl-dev
+      - libx11-dev
+      - libxcb1-dev
+      - libxdo-dev
+      - libudev-dev
+      - cmake
+      - clang
+      - libclang-dev
+    stage-packages:
+      - libasound2t64
+      - libasound2-plugins
+      - libgtk-layer-shell0
+      - libayatana-appindicator3-1
+      - wl-clipboard
+      - xdg-utils
+    override-pull: |
+      craftctl default
+      python3 "$CRAFT_PROJECT_DIR/snap/local/apply-snap-overlay.py" "$CRAFT_PART_SRC"
+    override-build: |
+      cd "$CRAFT_PART_BUILD"
+      npm install --global --prefix "$CRAFT_PART_BUILD/.snap-tools" pnpm@11.24.0
+      export PATH="$CRAFT_PART_BUILD/.snap-tools/bin:$PATH"
+      pnpm install --frozen-lockfile
+      pnpm run build
+      export CARGO_BUILD_JOBS=2
+      export CARGO_TARGET_DIR="$CRAFT_PART_BUILD/target"
+      export CARGO_HOME="$CRAFT_PART_BUILD/.cargo-cache"
+      export CI=true
+      export CARGO_PROFILE_RELEASE_LTO=thin
+      cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin tinyvoice
+      install -Dm755 target/release/tinyvoice "$CRAFT_PART_INSTALL/bin/tinyvoice" || install -Dm755 src-tauri/target/release/tinyvoice "$CRAFT_PART_INSTALL/bin/tinyvoice"
+      install -Dm755 "$CRAFT_PROJECT_DIR/snap/local/tinyvoice-launch" "$CRAFT_PART_INSTALL/bin/tinyvoice-launch"
+      install -Dm644 "$CRAFT_PROJECT_DIR/snap/local/asound.conf" "$CRAFT_PART_INSTALL/etc/tinyvoice/asound.conf"
+      install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/tinyvoice/LICENSE"
+      install -Dm644 NOTICE.md "$CRAFT_PART_INSTALL/usr/share/doc/tinyvoice/NOTICE.md"
+      install -Dm644 vendor/tinyasr/LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/tinyvoice/tinyasr-LICENSE"
+      python3 "$CRAFT_PROJECT_DIR/snap/local/copy-dependency-licenses.py" "$CRAFT_PART_INSTALL/usr/share/doc/tinyvoice/dependency-licenses"
