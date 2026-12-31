@@ -29,6 +29,7 @@ import TinyVoiceMark from "./components/icons/TinyVoiceMark";
 import ShortcutRecorder from "./components/ShortcutRecorder";
 import OverlayPicker from "./components/OverlayPicker";
 import OnboardingModal from "./components/OnboardingModal";
+import Select, { type SelectOption } from "./components/Select";
 import type {
   AppSettings,
   CatalogItemView,
@@ -303,6 +304,41 @@ export default function App() {
     [catalog],
   );
 
+  const pasteMethodOptions = useMemo<SelectOption[]>(() => {
+    const mac = pasteTools?.sessionType === "macos";
+    const options: SelectOption[] = [];
+    if (mac) {
+      options.push({
+        value: "direct_type",
+        label: "Direct typing",
+        description: "Types at the cursor without using the clipboard",
+      });
+    }
+    options.push({
+      value: "ctrl_v",
+      label: mac ? "Cmd+V" : "Ctrl+V",
+      description: "Paste the finished transcript",
+    });
+    if (!mac) {
+      options.push({
+        value: "shift_insert",
+        label: "Shift+Insert",
+        description: "Paste with the Shift+Insert shortcut",
+      });
+    }
+    options.push({
+      value: "ctrl_shift_v",
+      label: mac ? "Cmd+Shift+V" : "Ctrl+Shift+V",
+      description: "Paste using the terminal-style shortcut",
+    });
+    options.push({
+      value: "copy_only",
+      label: "Copy only",
+      description: "Copy the transcript without pasting",
+    });
+    return options;
+  }, [pasteTools?.sessionType]);
+
   const filteredCatalog = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     if (!q) return catalog;
@@ -486,41 +522,31 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <select
+                  <Select
+                    label="Language pack"
                     value={settings?.activePackId ?? ""}
-                    onChange={(e) => {
-                      const pack = installedPacks.find(
-                        (p) => p.id === e.target.value,
-                      );
+                    placeholder="Select pack…"
+                    options={installedPacks.map((p) => ({
+                      value: p.id,
+                      label: p.displayName,
+                      description: p.languages.join(", "),
+                    }))}
+                    onChange={(value) => {
+                      const pack = installedPacks.find((p) => p.id === value);
                       void saveSettings({
-                        activePackId: e.target.value || null,
+                        activePackId: value || null,
                         language: pack?.languages[0] ?? settings?.language ?? "en",
                       });
                     }}
-                    className="rounded-lg border border-zinc-800 bg-[#131418] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-zinc-600"
-                  >
-                    <option value="">Select pack…</option>
-                    {installedPacks.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.displayName}
-                      </option>
-                    ))}
-                  </select>
-                  <select
+                  />
+                  <Select
+                    label="Dictation language"
                     value={settings?.language ?? "en"}
-                    onChange={(e) =>
-                      void saveSettings({ language: e.target.value })
-                    }
-                    className="rounded-lg border border-zinc-800 bg-[#131418] px-2.5 py-1.5 text-xs text-zinc-200 outline-none focus:border-zinc-600"
-                  >
-                    {(activePack?.languages ?? [settings?.language ?? "en"]).map(
-                      (l) => (
-                        <option key={l} value={l}>
-                          {l}
-                        </option>
-                      ),
-                    )}
-                  </select>
+                    options={(
+                      activePack?.languages ?? [settings?.language ?? "en"]
+                    ).map((l) => ({ value: l, label: l }))}
+                    onChange={(value) => void saveSettings({ language: value })}
+                  />
                   {hasMlEnPair && (
                     <button
                       type="button"
@@ -1087,31 +1113,16 @@ export default function App() {
                           Enable Auto-Paste
                         </button>
                       )}
-                    <select
+                    <Select
+                      label="Paste method"
                       value={settings.pasteMethod}
-                      onChange={(e) =>
+                      options={pasteMethodOptions}
+                      onChange={(value) =>
                         void saveSettings({
-                          pasteMethod: e.target.value as PasteMethod,
+                          pasteMethod: value as PasteMethod,
                         })
                       }
-                      className="rounded-lg border border-zinc-700 bg-[#0b0c0e] px-2.5 py-1.5 text-xs text-zinc-100"
-                    >
-                      {pasteTools?.sessionType === "macos" && (
-                        <option value="direct_type">Direct typing (no clipboard)</option>
-                      )}
-                      <option value="ctrl_v">
-                        {pasteTools?.sessionType === "macos" ? "Cmd+V" : "Ctrl+V"}
-                      </option>
-                      {pasteTools?.sessionType !== "macos" && (
-                        <option value="shift_insert">Shift+Insert</option>
-                      )}
-                      <option value="ctrl_shift_v">
-                        {pasteTools?.sessionType === "macos"
-                          ? "Cmd+Shift+V"
-                          : "Ctrl+Shift+V"}
-                      </option>
-                      <option value="copy_only">Copy only</option>
-                    </select>
+                    />
                   </div>
                 </div>
 
@@ -1243,47 +1254,39 @@ export default function App() {
                       <span className="text-xs text-zinc-400">
                         Second pack:
                       </span>
-                      <select
+                      <Select
+                        label="Second language pack"
                         value={settings.secondaryPackId ?? ""}
-                        onChange={(e) => {
-                          const pack = installedPacks.find(
-                            (p) => p.id === e.target.value,
-                          );
+                        placeholder="Select pack…"
+                        options={installedPacks.map((p) => ({
+                          value: p.id,
+                          label: p.displayName,
+                          description: p.languages.join(", "),
+                        }))}
+                        onChange={(value) => {
+                          const pack = installedPacks.find((p) => p.id === value);
                           void saveSettings({
-                            secondaryPackId: e.target.value || null,
-                            secondaryLanguage:
-                              pack?.languages[0] ?? null,
+                            secondaryPackId: value || null,
+                            secondaryLanguage: pack?.languages[0] ?? null,
                           });
                         }}
-                        className="rounded-lg border border-zinc-700 bg-[#0b0c0e] px-2.5 py-1.5 text-xs text-zinc-100"
-                      >
-                        <option value="">Select pack…</option>
-                        {installedPacks.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.displayName}
-                          </option>
-                        ))}
-                      </select>
-                      <select
+                      />
+                      <Select
+                        label="Second language"
                         value={settings.secondaryLanguage ?? ""}
-                        onChange={(e) =>
-                          void saveSettings({
-                            secondaryLanguage: e.target.value || null,
-                          })
-                        }
-                        className="rounded-lg border border-zinc-700 bg-[#0b0c0e] px-2.5 py-1.5 text-xs text-zinc-100"
-                      >
-                        {(
+                        placeholder="Select language…"
+                        options={(
                           secondaryPack?.languages ??
                           (settings.secondaryLanguage
                             ? [settings.secondaryLanguage]
                             : [])
-                        ).map((l) => (
-                          <option key={l} value={l}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
+                        ).map((l) => ({ value: l, label: l }))}
+                        onChange={(value) =>
+                          void saveSettings({
+                            secondaryLanguage: value || null,
+                          })
+                        }
+                      />
                       {!status?.lidInstalled && (
                         <span className="text-xs text-amber-300">
                           Install tiny-lid in Models to enable auto-mixing.
@@ -1300,22 +1303,24 @@ export default function App() {
                       Capture input device (16/44.1/48 kHz)
                     </div>
                   </div>
-                  <select
+                  <Select
+                    label="Microphone"
+                    className="max-w-[260px]"
                     value={settings.inputDevice ?? ""}
-                    onChange={(e) =>
+                    options={[
+                      {
+                        value: "",
+                        label: "System default",
+                        description: "Use the OS default input device",
+                      },
+                      ...devices.map((d) => ({ value: d, label: d })),
+                    ]}
+                    onChange={(value) =>
                       void saveSettings({
-                        inputDevice: e.target.value || null,
+                        inputDevice: value || null,
                       })
                     }
-                    className="max-w-[260px] rounded-lg border border-zinc-700 bg-[#0b0c0e] px-2.5 py-1.5 text-xs text-zinc-100"
-                  >
-                    <option value="">System default</option>
-                    {devices.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </label>
 
                 <label className="flex items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">

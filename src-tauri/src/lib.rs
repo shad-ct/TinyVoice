@@ -81,7 +81,7 @@ struct PillPayload {
     label: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OverlayConfigPayload {
     style: OverlayStyle,
@@ -310,12 +310,9 @@ fn start_dictation_inner(app: &AppHandle, state: &AppState) -> Result<(), String
         secondary_lang.as_deref(),
     );
 
-    if let Ok(mut phase) = state.phase.lock() {
-        *phase = SessionPhase::Loading;
-    }
-    show_pill(app, state, "loading", "Loading model…");
-    emit_status(app, state);
-
+    // The worker reports `Loading` only when it actually has to load weights, and
+    // `Listening` once the session is live. Setting `Loading` here eagerly made an
+    // already-loaded model flash "Loading model…" on every hotkey toggle.
     let start_res = if extra_models.is_empty() {
         state
             .worker
@@ -965,11 +962,8 @@ fn update_settings(
     next.idle_unload_secs = next.idle_unload_secs.clamp(30, 3600);
     next.threads = next.threads.clamp(1, 16);
     next.min_lid_confidence = next.min_lid_confidence.clamp(0.1, 0.99);
-    let prev_shortcut = state
-        .settings
-        .lock()
-        .map(|s| s.shortcut.clone())
-        .unwrap_or_default();
+    let prev = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    let prev_shortcut = prev.shortcut.clone();
     if next.shortcut != prev_shortcut {
         if let Err(err) = register_shortcut(&app, &next.shortcut) {
             let restored = register_shortcut(&app, &prev_shortcut).is_ok();
@@ -983,19 +977,29 @@ fn update_settings(
         }
         record_shortcut_state(&state, !next.shortcut.trim().is_empty(), None);
     }
-    if next.autostart {
-        let _ = app.autolaunch().enable();
-    } else {
-        let _ = app.autolaunch().disable();
+    if next.autostart != prev.autostart {
+        if next.autostart {
+            let _ = app.autolaunch().enable();
+        } else {
+            let _ = app.autolaunch().disable();
+        }
     }
-    state
-        .worker
-        .set_idle_timeout(Some(Duration::from_secs(next.idle_unload_secs)));
+    if next.idle_unload_secs != prev.idle_unload_secs {
+        state
+            .worker
+            .set_idle_timeout(Some(Duration::from_secs(next.idle_unload_secs)));
+    }
     settings::save_settings(&next)?;
+    let overlay_changed = overlay_config_from_settings(&prev)
+        != overlay_config_from_settings(&next)
+        || prev.overlay_x != next.overlay_x
+        || prev.overlay_y != next.overlay_y;
     if let Ok(mut guard) = state.settings.lock() {
         *guard = next.clone();
     }
-    emit_overlay_config(&app, &state);
+    if overlay_changed {
+        emit_overlay_config(&app, &state);
+    }
     emit_status(&app, &state);
     Ok(next)
 }
@@ -1593,6 +1597,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
+            sound::prewarm();
 
             // Initialize Wayland layer-shell before status_pill is ever mapped/shown.
             if let Some(pill_win) = handle.get_webview_window("status_pill") {

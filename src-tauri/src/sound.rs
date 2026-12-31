@@ -1,13 +1,16 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use std::f32::consts::PI;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::Write;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,105 +193,189 @@ pub fn encode_wav_pcm16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     buf
 }
 
-fn play_via_cpal(cue: SoundCue) -> Result<(), String> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "no default output device".to_string())?;
-    let supported = device
-        .default_output_config()
-        .map_err(|e| format!("output config: {e}"))?;
-    let sample_format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
-    let sample_rate = config.sample_rate.0.max(8_000);
-    let channels = (config.channels as usize).max(1);
+#[derive(Default)]
+struct Playback {
+    current: Option<Vec<f32>>,
+    cursor: usize,
+    pending: Option<Vec<f32>>,
+}
 
-    let mut samples = synthesize(cue, sample_rate);
-    // Append ~45 ms silence tail so ALSA/PipeWire drains before the stream drops.
-    let pad_frames = (sample_rate as f32 * 0.045).round() as usize;
-    samples.resize(samples.len() + pad_frames, 0.0);
-    let total_frames = samples.len();
-    let play_ms = ((total_frames as f32 / sample_rate as f32) * 1000.0).ceil() as u64;
+type PlaybackState = Arc<Mutex<Playback>>;
 
-    let samples = Arc::new(samples);
-    let cursor = Arc::new(AtomicUsize::new(0));
-    let err_fn = |_| {};
+/// Keeps one output stream open so cues start immediately instead of reopening the
+/// audio device on every toggle. The callback drains silence while idle.
+struct AudioEngine {
+    _stream: cpal::Stream,
+    playback: PlaybackState,
+    sample_rate: u32,
+}
 
-    let stream = match sample_format {
-        SampleFormat::F32 => {
-            let s = Arc::clone(&samples);
-            let c = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    for frame in data.chunks_mut(channels) {
-                        let idx = c.fetch_add(1, Ordering::Relaxed);
-                        let v = s.get(idx).copied().unwrap_or(0.0);
-                        for ch in frame.iter_mut() {
-                            *ch = v;
+impl AudioEngine {
+    fn new() -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| "no default output device".to_string())?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| format!("output config: {e}"))?;
+        let sample_format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let sample_rate = config.sample_rate.0.max(8_000);
+        let channels = (config.channels as usize).max(1);
+        let playback: PlaybackState = Arc::new(Mutex::new(Playback::default()));
+        let err_fn = |_| {};
+
+        let stream = match sample_format {
+            SampleFormat::F32 => {
+                let state = Arc::clone(&playback);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| {
+                        let Ok(mut state) = state.lock() else { return };
+                        if let Some(next) = state.pending.take() {
+                            state.current = Some(next);
+                            state.cursor = 0;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::I16 => {
-            let s = Arc::clone(&samples);
-            let c = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |data: &mut [i16], _| {
-                    for frame in data.chunks_mut(channels) {
-                        let idx = c.fetch_add(1, Ordering::Relaxed);
-                        let v = (s.get(idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0)
-                            * i16::MAX as f32)
-                            .round() as i16;
-                        for ch in frame.iter_mut() {
-                            *ch = v;
+                        let mut cursor = state.cursor;
+                        let mut finished = false;
+                        for frame in data.chunks_mut(channels) {
+                            let v = if finished {
+                                0.0
+                            } else {
+                                match state.current.as_ref() {
+                                    Some(samples) if cursor < samples.len() => {
+                                        let v = samples[cursor];
+                                        cursor += 1;
+                                        v
+                                    }
+                                    Some(_) => {
+                                        finished = true;
+                                        0.0
+                                    }
+                                    None => 0.0,
+                                }
+                            };
+                            for ch in frame.iter_mut() {
+                                *ch = v;
+                            }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-        }
-        SampleFormat::U16 => {
-            let s = Arc::clone(&samples);
-            let c = Arc::clone(&cursor);
-            device.build_output_stream(
-                &config,
-                move |data: &mut [u16], _| {
-                    for frame in data.chunks_mut(channels) {
-                        let idx = c.fetch_add(1, Ordering::Relaxed);
-                        let norm = s.get(idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
-                        let v = ((norm * 0.5 + 0.5) * u16::MAX as f32).round() as u16;
-                        for ch in frame.iter_mut() {
-                            *ch = v;
+                        state.cursor = cursor;
+                        if finished {
+                            state.current = None;
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I16 => {
+                let state = Arc::clone(&playback);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _| {
+                        let Ok(mut state) = state.lock() else { return };
+                        if let Some(next) = state.pending.take() {
+                            state.current = Some(next);
+                            state.cursor = 0;
+                        }
+                        let mut cursor = state.cursor;
+                        let mut finished = false;
+                        for frame in data.chunks_mut(channels) {
+                            let v = if finished {
+                                0.0
+                            } else {
+                                match state.current.as_ref() {
+                                    Some(samples) if cursor < samples.len() => {
+                                        let v = samples[cursor];
+                                        cursor += 1;
+                                        v
+                                    }
+                                    Some(_) => {
+                                        finished = true;
+                                        0.0
+                                    }
+                                    None => 0.0,
+                                }
+                            };
+                            let pcm = (v.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                            for ch in frame.iter_mut() {
+                                *ch = pcm;
+                            }
+                        }
+                        state.cursor = cursor;
+                        if finished {
+                            state.current = None;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::U16 => {
+                let state = Arc::clone(&playback);
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _| {
+                        let Ok(mut state) = state.lock() else { return };
+                        if let Some(next) = state.pending.take() {
+                            state.current = Some(next);
+                            state.cursor = 0;
+                        }
+                        let mut cursor = state.cursor;
+                        let mut finished = false;
+                        for frame in data.chunks_mut(channels) {
+                            let v = if finished {
+                                0.0
+                            } else {
+                                match state.current.as_ref() {
+                                    Some(samples) if cursor < samples.len() => {
+                                        let v = samples[cursor];
+                                        cursor += 1;
+                                        v
+                                    }
+                                    Some(_) => {
+                                        finished = true;
+                                        0.0
+                                    }
+                                    None => 0.0,
+                                }
+                            };
+                            let pcm = ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32).round()
+                                as u16;
+                            for ch in frame.iter_mut() {
+                                *ch = pcm;
+                            }
+                        }
+                        state.cursor = cursor;
+                        if finished {
+                            state.current = None;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            other => return Err(format!("unsupported sample format: {other:?}")),
         }
-        other => return Err(format!("unsupported sample format: {other:?}")),
+        .map_err(|e| format!("build output stream: {e}"))?;
+
+        stream
+            .play()
+            .map_err(|e| format!("play stream: {e}"))?;
+        Ok(Self {
+            _stream: stream,
+            playback,
+            sample_rate,
+        })
     }
-    .map_err(|e| format!("build output stream: {e}"))?;
 
-    stream.play().map_err(|e| format!("play stream: {e}"))?;
-    let wait_ms = play_ms.saturating_add(50).min(600);
-    let step = Duration::from_millis(10);
-    let mut waited = 0u64;
-    while waited < wait_ms {
-        thread::sleep(step);
-        waited += 10;
-        if cursor.load(Ordering::Relaxed) >= total_frames && waited >= play_ms {
-            break;
+    fn play(&self, cue: SoundCue) {
+        let samples = synthesize(cue, self.sample_rate);
+        if let Ok(mut state) = self.playback.lock() {
+            state.pending = Some(samples);
         }
     }
-    drop(stream);
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -336,20 +423,82 @@ fn play_via_cli(cue: SoundCue) {
     }
 }
 
-#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(
+        psz_sound: *const u16,
+        hmod: *mut std::ffi::c_void,
+        fdw_sound: u32,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn play_via_cli(cue: SoundCue) {
+    const SND_SYNC: u32 = 0x0000;
+    const SND_NODEFAULT: u32 = 0x0002;
+    const SND_MEMORY: u32 = 0x0004;
+    let samples = synthesize(cue, 44_100);
+    let wav = encode_wav_pcm16(&samples, 44_100);
+    // PlaySoundW reads the WAV bytes through a 16-bit pointer; use an aligned buffer.
+    let mut words = vec![0u16; wav.len().div_ceil(2)];
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            wav.as_ptr(),
+            words.as_mut_ptr().cast::<u8>(),
+            wav.len(),
+        );
+        PlaySoundW(
+            words.as_ptr(),
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos"), not(target_os = "windows")))]
 fn play_via_cli(_cue: SoundCue) {}
 
-/// Play a subtle chime non-blockingly on a detached thread. Never panics.
+fn sound_thread(rx: mpsc::Receiver<SoundCue>) {
+    let mut engine: Option<AudioEngine> = None;
+    while let Ok(cue) = rx.recv() {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if engine.is_none() {
+                engine = std::panic::catch_unwind(AudioEngine::new)
+                    .ok()
+                    .and_then(Result::ok);
+            }
+            if let Some(engine) = engine.as_ref() {
+                engine.play(cue);
+            } else {
+                play_via_cli(cue);
+            }
+        }));
+        if result.is_err() {
+            engine = None;
+        }
+    }
+}
+
+fn sound_sender() -> &'static mpsc::Sender<SoundCue> {
+    static SENDER: OnceLock<mpsc::Sender<SoundCue>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = thread::Builder::new()
+            .name("tinyvoice-sound".into())
+            .spawn(move || sound_thread(rx));
+        tx
+    })
+}
+
+/// Open the audio output device once at startup so the first cue is not delayed.
+pub fn prewarm() {
+    let _ = sound_sender();
+}
+
+/// Queue a subtle chime without blocking the caller. Never panics.
 pub fn play(cue: SoundCue) {
-    let _ = thread::Builder::new()
-        .name("tinyvoice-sound".into())
-        .spawn(move || {
-            let _ = std::panic::catch_unwind(|| {
-                if play_via_cpal(cue).is_err() {
-                    play_via_cli(cue);
-                }
-            });
-        });
+    let _ = sound_sender().send(cue);
 }
 
 #[cfg(test)]

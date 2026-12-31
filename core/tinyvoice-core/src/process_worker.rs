@@ -963,6 +963,12 @@ pub fn run_stdio_worker(catalog: &Catalog) -> Result<(), Box<dyn Error>> {
                             worker = Some(created);
                         }
                         let core = worker.as_ref().expect("created above");
+                        // Hold the generation map lock across `start` so an already-loaded model
+                        // cannot emit and forward `Listening` before its host generation is mapped.
+                        let mut host_map = match active_map.lock() {
+                            Ok(map) => map,
+                            Err(_) => return Err("active map poisoned".into()),
+                        };
                         let start_result = if extra_models.is_empty() {
                             match catalog.verified_language_paths(&pack_id, &lang, &models_dir) {
                                 Ok((model, vad)) => core.start(model, vad, lang),
@@ -1038,11 +1044,10 @@ pub fn run_stdio_worker(catalog: &Catalog) -> Result<(), Box<dyn Error>> {
                         match start_result {
                             Ok(worker_gen) => {
                                 loaded = true;
-                                if let Ok(mut map) = active_map.lock() {
-                                    map.insert(worker_gen, generation);
-                                }
+                                host_map.insert(worker_gen, generation);
                             }
                             Err(error) => {
+                                drop(host_map);
                                 send_response(
                                     &stdout,
                                     &WorkerResponse::Error {

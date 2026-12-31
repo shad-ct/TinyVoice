@@ -3,14 +3,32 @@ use crate::catalog::{Asset, Pack, valid_filename};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 pub const MAX_UNPACKED_BYTES: u64 = 128 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+const VERIFY_CACHE_CAPACITY: usize = 512;
+
+#[derive(Clone, Debug)]
+struct VerifyStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: String,
+}
+
+static VERIFY_CACHE: OnceLock<Mutex<HashMap<PathBuf, VerifyStamp>>> = OnceLock::new();
+
+fn verify_cache() -> &'static Mutex<HashMap<PathBuf, VerifyStamp>> {
+    VERIFY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -117,7 +135,21 @@ pub fn verify_installed_entry(
 }
 
 fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<(), InstallError> {
+    let expected = sha256.to_ascii_lowercase();
     let mut input = File::open(path)?;
+    let metadata = input.metadata()?;
+    if metadata.len() != bytes {
+        return Err(InstallError::SizeMismatch);
+    }
+    let modified = metadata.modified().ok();
+    if let Ok(cache) = verify_cache().lock()
+        && let Some(stamp) = cache.get(path)
+        && stamp.len == bytes
+        && stamp.modified == modified
+        && stamp.sha256 == expected
+    {
+        return Ok(());
+    }
     let mut hash = Sha256::new();
     let mut count = 0u64;
     let mut buf = [0u8; 64 * 1024];
@@ -135,8 +167,21 @@ fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<(), InstallError
     if count != bytes {
         return Err(InstallError::SizeMismatch);
     }
-    if format!("{:x}", hash.finalize()) != sha256.to_ascii_lowercase() {
+    if format!("{:x}", hash.finalize()) != expected {
         return Err(InstallError::HashMismatch);
+    }
+    if let Ok(mut cache) = verify_cache().lock() {
+        if cache.len() >= VERIFY_CACHE_CAPACITY {
+            cache.clear();
+        }
+        cache.insert(
+            path.to_path_buf(),
+            VerifyStamp {
+                len: bytes,
+                modified,
+                sha256: expected,
+            },
+        );
     }
     Ok(())
 }
