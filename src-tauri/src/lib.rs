@@ -744,7 +744,11 @@ fn normalize_shortcut(shortcut_str: &str) -> String {
         .split('+')
         .map(|part| match part.trim().to_ascii_lowercase().as_str() {
             "meta" | "win" | "windows" | "os" => "Super".to_string(),
+            #[cfg(target_os = "macos")]
+            "cmd" | "command" => "Super".to_string(),
             "control" => "Ctrl".to_string(),
+            #[cfg(target_os = "macos")]
+            "option" => "Alt".to_string(),
             _ => part.trim().to_string(),
         })
         .filter(|s| !s.is_empty())
@@ -1443,6 +1447,103 @@ fn copy_text(text: String) -> Result<(), String> {
     paste::write_clipboard(&text)
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MacosPermissions {
+    accessibility_granted: bool,
+    keyboard_events_allowed: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn check_macos_permissions() -> MacosPermissions {
+    MacosPermissions {
+        accessibility_granted: paste::is_macos_accessibility_trusted(),
+        keyboard_events_allowed: paste::can_post_keyboard_events(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn request_macos_accessibility() -> bool {
+    let trusted = paste::prompt_macos_accessibility();
+    if !trusted {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+    trusted
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn restart_after_accessibility(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let permissions = check_macos_permissions();
+    if !permissions.accessibility_granted || permissions.keyboard_events_allowed {
+        return Ok(());
+    }
+    if !matches!(
+        *state
+            .phase
+            .lock()
+            .map_err(|_| "Cannot check recording status")?,
+        SessionPhase::Idle
+    ) || state
+        .file_cancel
+        .lock()
+        .map_err(|_| "Cannot check file status")?
+        .is_some()
+        || !state
+            .download_cancels
+            .lock()
+            .map_err(|_| "Cannot check downloads")?
+            .is_empty()
+    {
+        return Err("Finish dictation, file transcription and downloads before restarting.".into());
+    }
+    app.request_restart();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn request_macos_microphone() -> Result<(), String> {
+    // Briefly open and close default capture stream so macOS triggers the native Mic dialog.
+    let (tx, _rx) = mpsc::sync_channel::<Vec<f32>>(2);
+    match crate::audio::start_capture(None, tx) {
+        Ok(handle) => {
+            drop(handle);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = std::process::Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                .spawn();
+            Err(err)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
+    let url = match pane.as_str() {
+        "microphone" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        }
+        _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    };
+    std::process::Command::new("open")
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("open System Settings: {e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn probe_paste_tools() -> PasteToolReport {
     paste::probe_paste_tools()
@@ -1452,6 +1553,9 @@ fn probe_paste_tools() -> PasteToolReport {
 fn open_models_dir() -> Result<(), String> {
     let dir = settings::models_dir();
     let _ = std::fs::create_dir_all(&dir);
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    #[cfg(not(target_os = "macos"))]
     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
     Ok(())
 }
@@ -1611,6 +1715,16 @@ pub fn run() {
             list_history,
             clear_history,
             copy_text,
+            #[cfg(target_os = "macos")]
+            check_macos_permissions,
+            #[cfg(target_os = "macos")]
+            request_macos_accessibility,
+            #[cfg(target_os = "macos")]
+            restart_after_accessibility,
+            #[cfg(target_os = "macos")]
+            request_macos_microphone,
+            #[cfg(target_os = "macos")]
+            open_macos_privacy_pane,
             probe_paste_tools,
             open_models_dir,
             set_shortcut_paused,

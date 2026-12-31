@@ -28,6 +28,7 @@ import {
 import TinyVoiceMark from "./components/icons/TinyVoiceMark";
 import ShortcutRecorder from "./components/ShortcutRecorder";
 import OverlayPicker from "./components/OverlayPicker";
+import OnboardingModal from "./components/OnboardingModal";
 import type {
   AppSettings,
   CatalogItemView,
@@ -372,6 +373,20 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#0b0c0e] text-zinc-100">
+      {pasteTools?.sessionType === "macos" && settings && !settings.onboardingCompleted && (
+        <OnboardingModal
+          settings={settings}
+          status={status}
+          catalog={catalog}
+          downloads={downloads}
+          onSaveSettings={saveSettings}
+          onDownload={handleDownload}
+          onComplete={async () => {
+            await saveSettings({ onboardingCompleted: true });
+            setPasteTools(await invoke<PasteToolReport>("probe_paste_tools"));
+          }}
+        />
+      )}
       {/* Sidebar */}
       <aside className="flex w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-[#0e0f12] p-3">
         <div className="mb-5 flex items-center gap-2.5 px-2 pt-1">
@@ -464,7 +479,10 @@ export default function App() {
                     <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200">
                       {settings?.shortcut || "None"}
                     </kbd>{" "}
-                    · Inserts only when you stop
+                    ·{" "}
+                    {settings?.pasteMethod === "direct_type"
+                      ? "Types directly into active field"
+                      : "Inserts only when you stop"}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1022,7 +1040,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">
                   <div>
                     <div className="flex items-center gap-2 font-medium">
-                      Paste method
+                      {pasteTools?.sessionType === "macos" ? "Input method" : "Paste method"}
                       {pasteTools?.sessionType === "wayland" &&
                         !pasteTools.wtypeUsable &&
                         !pasteTools.dotool &&
@@ -1034,7 +1052,9 @@ export default function App() {
                         )}
                     </div>
                     <div className="text-xs text-zinc-500">
-                      Pastes the finished text straight into your active field on stop
+                      {settings.pasteMethod === "direct_type"
+                        ? "Types straight at your active cursor without using the clipboard"
+                        : "Pastes the finished text straight into your active field on stop"}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1076,29 +1096,45 @@ export default function App() {
                       }
                       className="rounded-lg border border-zinc-700 bg-[#0b0c0e] px-2.5 py-1.5 text-xs text-zinc-100"
                     >
-                      <option value="ctrl_v">Ctrl+V</option>
-                      <option value="shift_insert">Shift+Insert</option>
-                      <option value="ctrl_shift_v">Ctrl+Shift+V</option>
+                      {pasteTools?.sessionType === "macos" && (
+                        <option value="direct_type">Direct typing (no clipboard)</option>
+                      )}
+                      <option value="ctrl_v">
+                        {pasteTools?.sessionType === "macos" ? "Cmd+V" : "Ctrl+V"}
+                      </option>
+                      {pasteTools?.sessionType !== "macos" && (
+                        <option value="shift_insert">Shift+Insert</option>
+                      )}
+                      <option value="ctrl_shift_v">
+                        {pasteTools?.sessionType === "macos"
+                          ? "Cmd+Shift+V"
+                          : "Ctrl+Shift+V"}
+                      </option>
                       <option value="copy_only">Copy only</option>
                     </select>
                   </div>
                 </div>
 
-                <label className="flex items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">
-                  <div>
-                    <div className="font-medium">Restore clipboard</div>
-                    <div className="text-xs text-zinc-500">
-                      Restores previous text after paste if unchanged
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.restoreClipboard}
-                    onChange={(e) =>
-                      void saveSettings({ restoreClipboard: e.target.checked })
-                    }
-                  />
-                </label>
+                {settings.pasteMethod !== "direct_type" &&
+                  (pasteTools?.sessionType !== "macos" || settings.pasteMethod !== "copy_only") && (
+                    <label className="flex items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">
+                      <div>
+                        <div className="font-medium">Restore clipboard</div>
+                        <div className="text-xs text-zinc-500">
+                          Restores previous text after paste if unchanged
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.restoreClipboard}
+                        onChange={(e) =>
+                          void saveSettings({
+                            restoreClipboard: e.target.checked,
+                          })
+                        }
+                      />
+                    </label>
+                  )}
 
                 <label className="flex items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">
                   <div>
@@ -1362,7 +1398,26 @@ export default function App() {
                 </label>
               </div>
 
-              {pasteTools && (
+              {pasteTools?.sessionType === "macos" && (
+                <div className="rounded-xl border border-zinc-800 bg-[#111216] p-4 text-xs text-zinc-400">
+                  <div className="mb-1.5 flex items-center justify-between gap-3">
+                    <span className="font-medium text-zinc-200">
+                      macOS Direct Typing & Permissions
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void saveSettings({ onboardingCompleted: false })}
+                      className="rounded-md border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                    >
+                      Run setup guide
+                    </button>
+                  </div>
+                  If typing falls back to the clipboard, allow TinyVoice in
+                  System Settings → Privacy &amp; Security → Accessibility,
+                  then quit and reopen the app.
+                </div>
+              )}
+              {pasteTools && pasteTools.sessionType !== "macos" && (
                 <div className="rounded-xl border border-zinc-800 bg-[#111216] p-4 text-xs text-zinc-400">
                   <div className="mb-1.5 font-medium text-zinc-200">
                     Detected desktop paste tools

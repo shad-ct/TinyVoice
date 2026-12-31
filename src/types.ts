@@ -1,6 +1,7 @@
 export type SessionPhase = "idle" | "loading" | "listening" | "finalizing";
 
 export type PasteMethod =
+  | "direct_type"
   | "shift_insert"
   | "ctrl_v"
   | "ctrl_shift_v"
@@ -51,6 +52,12 @@ export interface AppSettings {
   shortcut: string;
   autostart: boolean;
   inputDevice: string | null;
+  onboardingCompleted?: boolean;
+}
+
+export interface MacosPermissions {
+  accessibilityGranted: boolean;
+  keyboardEventsAllowed: boolean;
 }
 
 export interface OverlayConfig {

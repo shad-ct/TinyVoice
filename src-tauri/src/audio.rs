@@ -43,7 +43,9 @@ pub fn start_capture(
     let channels = config.channels as usize;
 
     // Pick a supported AudioNormalizer rate/channel count when possible.
-    let norm_rate = if matches!(rate, 16_000 | 44_100 | 48_000) {
+    let supported_rate = matches!(rate, 16_000 | 44_100 | 48_000);
+    // CoreAudio can return other rates. Use the existing resampling path for those.
+    let norm_rate = if supported_rate || cfg!(target_os = "macos") {
         rate
     } else {
         return Err(format!(
@@ -55,7 +57,7 @@ pub fn start_capture(
     } else {
         channels.max(1)
     };
-    let use_direct_normalizer = matches!(norm_channels, 1 | 2);
+    let use_direct_normalizer = supported_rate && matches!(norm_channels, 1 | 2);
     let normalizer = Arc::new(Mutex::new(if use_direct_normalizer {
         Some(AudioNormalizer::new(norm_rate, norm_channels).map_err(|e| e.to_string())?)
     } else {

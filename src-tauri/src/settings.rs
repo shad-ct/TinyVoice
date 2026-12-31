@@ -8,6 +8,8 @@ pub const APP_ID: &str = "dev.shadCT.tinyvoice";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PasteMethod {
+    #[cfg(target_os = "macos")]
+    DirectType,
     ShiftInsert,
     CtrlV,
     CtrlShiftV,
@@ -16,11 +18,15 @@ pub enum PasteMethod {
 
 impl Default for PasteMethod {
     fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::DirectType
+        }
         #[cfg(target_os = "linux")]
         {
             Self::ShiftInsert
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
         {
             Self::CtrlV
         }
@@ -113,6 +119,8 @@ pub struct AppSettings {
     pub shortcut: String,
     pub autostart: bool,
     pub input_device: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -136,9 +144,15 @@ impl Default for AppSettings {
             overlay_y: None,
             idle_unload_secs: 60,
             threads: 4,
-            shortcut: "Super+O".into(),
+            shortcut: if cfg!(target_os = "macos") {
+                "Alt+Space".into()
+            } else {
+                "Super+O".into()
+            },
             autostart: false,
             input_device: None,
+            #[cfg(target_os = "macos")]
+            onboarding_completed: false,
         }
     }
 }

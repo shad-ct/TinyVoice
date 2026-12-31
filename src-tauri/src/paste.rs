@@ -1,4 +1,5 @@
 use crate::settings::PasteMethod;
+#[cfg(not(target_os = "macos"))]
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use serde::Serialize;
 use std::io::Write;
@@ -79,6 +80,41 @@ pub(crate) fn wtype_usable() -> bool {
     !(de.contains("kde") || de.contains("gnome"))
 }
 
+#[cfg(target_os = "macos")]
+#[path = "macos_input.rs"]
+mod macos_input;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos_input::{
+    can_post_events as can_post_keyboard_events, insert_transcript as direct_type_text,
+    is_accessibility_trusted as is_macos_accessibility_trusted,
+    prompt_accessibility_permission as prompt_macos_accessibility,
+    send_backspaces as send_macos_backspaces, send_unicode_text as send_macos_unicode_text,
+};
+
+#[cfg(target_os = "macos")]
+pub fn probe_paste_tools() -> PasteToolReport {
+    let trusted = macos_input::is_accessibility_trusted();
+    PasteToolReport {
+        session_type: "macos".into(),
+        desktop: "macOS".into(),
+        wl_copy: false,
+        wtype_usable: false,
+        dotool: false,
+        ydotool: false,
+        portal_ready: trusted,
+        portal_saved_token: trusted,
+        kde_auto_shortcut: false,
+        recommended_fallback: if trusted {
+            "macOS Direct Typing (Accessibility active)".into()
+        } else {
+            "Grant Accessibility access in System Settings -> Privacy & Security -> Accessibility"
+                .into()
+        },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn probe_paste_tools() -> PasteToolReport {
     let wayland = is_wayland();
     let de = desktop_env();
@@ -330,6 +366,10 @@ pub fn paste_chunk(text: &str, method: PasteMethod) -> Result<(), String> {
     if text.is_empty() || method == PasteMethod::CopyOnly {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if method == PasteMethod::DirectType {
+        return macos_input::insert_transcript(text);
+    }
     let mut state = coordinator()
         .lock()
         .map_err(|_| "clipboard coordinator lock poisoned".to_string())?;
@@ -363,6 +403,8 @@ fn run_key_chord_wayland(method: PasteMethod) -> Result<(), String> {
             PasteMethod::CtrlShiftV => &[
                 "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl",
             ],
+            #[cfg(target_os = "macos")]
+            PasteMethod::DirectType => return Ok(()),
             PasteMethod::CopyOnly => return Ok(()),
         };
         let status = Command::new("wtype")
@@ -378,6 +420,8 @@ fn run_key_chord_wayland(method: PasteMethod) -> Result<(), String> {
             PasteMethod::ShiftInsert => "key shift+insert\n",
             PasteMethod::CtrlV => "key ctrl+v\n",
             PasteMethod::CtrlShiftV => "key ctrl+shift+v\n",
+            #[cfg(target_os = "macos")]
+            PasteMethod::DirectType => return Ok(()),
             PasteMethod::CopyOnly => return Ok(()),
         };
         let mut child = Command::new("dotool")
@@ -400,6 +444,8 @@ fn run_key_chord_wayland(method: PasteMethod) -> Result<(), String> {
             PasteMethod::ShiftInsert => &["key", "42:1", "110:1", "110:0", "42:0"],
             PasteMethod::CtrlV => &["key", "29:1", "47:1", "47:0", "29:0"],
             PasteMethod::CtrlShiftV => &["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
+            #[cfg(target_os = "macos")]
+            PasteMethod::DirectType => return Ok(()),
             PasteMethod::CopyOnly => return Ok(()),
         };
         let status = Command::new("ydotool")
@@ -413,6 +459,12 @@ fn run_key_chord_wayland(method: PasteMethod) -> Result<(), String> {
     crate::wayland_paste::send_paste_chord(method)
 }
 
+#[cfg(target_os = "macos")]
+fn run_key_chord_enigo(method: PasteMethod) -> Result<(), String> {
+    macos_input::send_paste_chord(method)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn run_key_chord_enigo(method: PasteMethod) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("enigo init: {e}"))?;
     match method {
@@ -471,6 +523,41 @@ pub fn insert_final_text(
             copied_to_clipboard: false,
             message: "No speech detected.".into(),
         };
+    }
+
+    #[cfg(target_os = "macos")]
+    if method == PasteMethod::DirectType {
+        match direct_type_text(text) {
+            Ok(()) => {
+                return PasteOutcome {
+                    inserted: true,
+                    copied_to_clipboard: false,
+                    message: "Typed directly into active field.".into(),
+                };
+            }
+            Err(err) => {
+                let copied = write_clipboard(text).is_ok();
+                if copied && err == macos_input::NO_EVENTS && macos_input::is_accessibility_trusted()
+                    && macos_input::paste_from_menu(text).is_some()
+                {
+                    return PasteOutcome {
+                        inserted: true,
+                        copied_to_clipboard: true,
+                        message: "Used the active app’s Edit → Paste command.".into(),
+                    };
+                }
+                let hint = "Check the field before pasting with Cmd+V.";
+                return PasteOutcome {
+                    inserted: false,
+                    copied_to_clipboard: copied,
+                    message: if copied {
+                        format!("Copied to clipboard ({err}). {hint}")
+                    } else {
+                        format!("Direct typing failed ({err}). {hint}")
+                    },
+                };
+            }
+        }
     }
 
     let Ok(mut state) = coordinator().lock() else {
@@ -601,12 +688,15 @@ pub fn insert_final_text(
             state.last_dictated_text = None;
             state.saved_original = None;
             state.saved_original_primary = None;
+            let hint = if cfg!(target_os = "macos") {
+                "Press Cmd+V to paste (grant Accessibility access in System Settings for auto-paste)."
+            } else {
+                "Press Ctrl+V or Shift+Insert to paste."
+            };
             PasteOutcome {
                 inserted: false,
                 copied_to_clipboard: true,
-                message: format!(
-                    "Copied to clipboard ({err}). Press Ctrl+V or Shift+Insert to paste."
-                ),
+                message: format!("Copied to clipboard ({err}). {hint}"),
             }
         }
     }

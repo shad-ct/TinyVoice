@@ -143,7 +143,12 @@ pub fn init_overlay(win: &WebviewWindow) {
     {
         linux::init(win);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        apply_fallback_hints(win);
+        macos::configure_window(win);
+    }
+    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
     {
         apply_fallback_hints(win);
     }
@@ -256,7 +261,12 @@ pub fn set_input_region(win: &WebviewWindow, rect: Option<(i32, i32, i32, i32)>)
     {
         linux::apply_input_region_async(win, rect);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let ignore = matches!(rect, Some((_, _, w, h)) if w <= 0 || h <= 0);
+        let _ = win.set_ignore_cursor_events(ignore);
+    }
+    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
     {
         let _ = win;
     }
@@ -268,9 +278,127 @@ pub fn hide_overlay(win: &WebviewWindow) {
     {
         linux::hide(win);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::order_out(win);
+    }
+    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
     {
         let _ = win.hide();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::{c_char, c_void};
+    use tauri::WebviewWindow;
+
+    // NSStatusWindowLevel (25) floats above normal app windows across all Spaces.
+    const NS_STATUS_WINDOW_LEVEL: isize = 25;
+    // NSWindowCollectionBehaviorCanJoinAllSpaces | Stationary | FullScreenAuxiliary
+    const NS_COLLECTION_BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 8);
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn sel_registerName(name: *const c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+
+    pub(super) fn configure_window(win: &WebviewWindow) {
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            let Ok(ns_win) = win_clone.ns_window() else {
+                return;
+            };
+            if ns_win.is_null() {
+                return;
+            }
+            unsafe {
+                let set_level: unsafe extern "C" fn(*mut c_void, *const c_void, isize) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                set_level(
+                    ns_win,
+                    sel_registerName(c"setLevel:".as_ptr()),
+                    NS_STATUS_WINDOW_LEVEL,
+                );
+
+                let set_behavior: unsafe extern "C" fn(*mut c_void, *const c_void, usize) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                set_behavior(
+                    ns_win,
+                    sel_registerName(c"setCollectionBehavior:".as_ptr()),
+                    NS_COLLECTION_BEHAVIOR,
+                );
+
+                let set_hides: unsafe extern "C" fn(*mut c_void, *const c_void, i8) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                set_hides(
+                    ns_win,
+                    sel_registerName(c"setHidesOnDeactivate:".as_ptr()),
+                    0,
+                );
+            }
+        });
+    }
+
+    /// Shows the floating pill WITHOUT activating TinyVoice or stealing keyboard focus
+    /// from the user's active input field in another app.
+    pub(super) fn order_front_non_activating(win: &WebviewWindow) {
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            let Ok(ns_win) = win_clone.ns_window() else {
+                let _ = win_clone.show();
+                return;
+            };
+            if ns_win.is_null() {
+                let _ = win_clone.show();
+                return;
+            }
+            unsafe {
+                let set_level: unsafe extern "C" fn(*mut c_void, *const c_void, isize) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                set_level(
+                    ns_win,
+                    sel_registerName(c"setLevel:".as_ptr()),
+                    NS_STATUS_WINDOW_LEVEL,
+                );
+
+                let set_behavior: unsafe extern "C" fn(*mut c_void, *const c_void, usize) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                set_behavior(
+                    ns_win,
+                    sel_registerName(c"setCollectionBehavior:".as_ptr()),
+                    NS_COLLECTION_BEHAVIOR,
+                );
+
+                let order_front: unsafe extern "C" fn(*mut c_void, *const c_void) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                order_front(ns_win, sel_registerName(c"orderFrontRegardless".as_ptr()));
+            }
+        });
+    }
+
+    pub(super) fn order_out(win: &WebviewWindow) {
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            let Ok(ns_win) = win_clone.ns_window() else {
+                let _ = win_clone.hide();
+                return;
+            };
+            if ns_win.is_null() {
+                let _ = win_clone.hide();
+                return;
+            }
+            unsafe {
+                let order_out: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) =
+                    std::mem::transmute(objc_msgSend as *const c_void);
+                order_out(
+                    ns_win,
+                    sel_registerName(c"orderOut:".as_ptr()),
+                    std::ptr::null(),
+                );
+            }
+        });
     }
 }
 
@@ -335,7 +463,14 @@ fn fallback_show(
         f64::from(mon_x + x),
         f64::from(mon_y + y),
     ));
-    let _ = win.show();
+    #[cfg(target_os = "macos")]
+    {
+        macos::order_front_non_activating(win);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win.show();
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

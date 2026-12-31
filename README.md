@@ -51,6 +51,7 @@ Clean shadows and generous transparent padding across all 20 themes — includin
 
 ## Platforms
 
+- **macOS** (Apple Silicon, experimental) supports direct typing, optional live typing, and a floating recording indicator. [Build from source](#build-on-macos).
 - **Linux desktop** (`src/`, `src-tauri/`): Tauri v2 + React; `.deb` package (~6 MiB), 20 floating overlays, Wayland/KDE global shortcuts, optional runtime `libgtk-layer-shell0` (`recommends`) for true floating overlays.
 - **Android** (`android/`, `core/tinyvoice-jni/`): Kotlin IME, `minSdk 29`, direct-buffer capture, insert-only on stop, 30 s idle unload.
 - **Windows** (`src/`, `src-tauri/`): NSIS setup EXE available; physical QA pending.
@@ -81,6 +82,21 @@ This is a preview release. The Windows installer is unsigned and was cross-built
 6. **Optional live typing**: Turn on **Settings → Live typing in input field (Experimental)** to stream characters live into the focused field instead of waiting for stop.
 
 ---
+
+## Build on macOS
+
+Install Xcode Command Line Tools, Rust stable, Node.js and pnpm. From the repository root, run
+
+```bash
+pnpm install --frozen-lockfile
+bash scripts/build-macos-dmg.sh
+```
+
+Open the disk image in `dist-macos/`, drag TinyVoice to Applications, eject the image and launch the installed copy. The script builds for the host architecture and uses ad-hoc signing by default. Set `APPLE_SIGNING_IDENTITY` to use an existing signing identity. The script does not notarize the app.
+
+Allow Microphone and Accessibility in **System Settings → Privacy & Security**. If an older local build is already listed, remove its Accessibility entry and add the installed copy. Restart TinyVoice if prompted. Closing its window leaves it running in the menu bar.
+
+The default shortcut is **Option+Space**. To test live typing, enable it in Settings, focus a TextEdit document, start dictation and count in groups with a pause between each group. Stop with the same shortcut and check that the text follows the spoken order.
 
 ## How to Contribute
 

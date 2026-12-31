@@ -317,7 +317,26 @@ fn play_via_cli(cue: SoundCue) {
     let _ = std::fs::remove_file(&path);
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn play_via_cli(cue: SoundCue) {
+    let samples = synthesize(cue, 44_100);
+    let wav = encode_wav_pcm16(&samples, 44_100);
+    let seq = TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("tinyvoice-cue-{}-{seq}.wav", std::process::id()));
+    if std::fs::File::create(&path)
+        .and_then(|mut f| f.write_all(&wav))
+        .is_ok()
+    {
+        let _ = Command::new("afplay")
+            .arg(&path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
 fn play_via_cli(_cue: SoundCue) {}
 
 /// Play a subtle chime non-blockingly on a detached thread. Never panics.
